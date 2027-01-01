@@ -1,6 +1,13 @@
 {
-  "appName": "Web App",
-  "packageName": "com.example.webapp",
-  "orientation": "auto",
-  "permissions": ["internet", "network_state"]
+  "appName": "Esp vellara",
+  "packageName": "com.web2apk.espvellarak329",
+  "orientation": "portrait",
+  "permissions": [
+    "camera",
+    "video",
+    "audio",
+    "location",
+    "wifi_state",
+    "wake_lock"
+  ]
 }

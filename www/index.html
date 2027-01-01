@@ -1,11 +1,295 @@
 <!DOCTYPE html>
-<html>
+<html lang="ms">
 <head>
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0">
-    <meta http-equiv="Refresh" content="0; url='https://example.com/'" />
-    <script>window.location.replace("https://example.com/");</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>ESP Camera Overlay</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; background: #000; overflow: hidden; font-family: monospace; }
+  #stage { position: fixed; inset: 0; }
+  video, canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  canvas { pointer-events: none; }
+  #hud {
+    position: fixed; top: 10px; left: 10px; right: 10px;
+    display: flex; justify-content: space-between; align-items: center;
+    color: #0f0; font-size: 12px; text-shadow: 0 0 4px #000;
+    z-index: 10; pointer-events: none;
+  }
+  #status { background: rgba(0,0,0,.55); padding: 4px 8px; border: 1px solid #0f0; }
+  #startBtn {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    padding: 14px 26px; background: #0f0; color: #000; border: 0;
+    font-weight: bold; font-family: monospace; font-size: 16px; z-index: 20;
+  }
+  #startBtn.hidden { display: none; }
+</style>
 </head>
-<body style="margin:0;padding:0;background-color:#ffffff;display:flex;justify-content:center;align-items:center;height:100vh;font-family:sans-serif;">
-    Redirecting...
+<body>
+<div id="stage">
+  <video id="cam" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+</div>
+<div id="hud">
+  <div id="status">MEMUATKAN...</div>
+  <div id="fps">FPS: --</div>
+</div>
+<button id="startBtn">MULA KAMERA</button>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  const video   = document.getElementById('cam');
+  const canvas  = document.getElementById('overlay');
+  const ctx     = canvas.getContext('2d');
+  const statusEl= document.getElementById('status');
+  const fpsEl   = document.getElementById('fps');
+  const startBtn= document.getElementById('startBtn');
+
+  // Parameter kamera untuk anggaran jarak (focal length efektif dalam piksel)
+  // 1.0 = anggaran untuk telefon biasa, boleh ubah ikut kamera
+  const FOCAL_LENGTH_PX = canvas.width ? canvas.width * 0.9 : 700;
+
+  // Tinggi fizikal objek (meter) untuk kira jarak dari saiz kotak
+  const REAL_HEIGHT_M = {
+    person: 1.65,
+    motorcycle: 1.55,
+    bicycle: 1.5,
+    car: 1.5,
+    truck: 3.2,
+    bus: 3.2,
+    'traffic light': 1.0,
+    'stop sign': 0.8,
+    bench: 0.9,
+    chair: 0.9,
+    bottle: 0.3,
+    cup: 0.12,
+    book: 0.25,
+    cell phone: 0.16,
+    laptop: 0.25,
+    'tv': 0.7,
+    'potted plant': 0.8,
+    'fire hydrant': 0.8
+  };
+
+  // Label Bahasa Melayu
+  const LABEL_MY = {
+    person: 'Orang',
+    motorcycle: 'Motor',
+    bicycle: 'Basikal',
+    car: 'Kereta',
+    truck: 'Lori',
+    bus: 'Bas',
+    'traffic light': 'Lampu Trafik',
+    'stop sign': 'Papan Tanda',
+    bench: 'Bangku',
+    chair: 'Kerusi',
+    bottle: 'Botol',
+    cup: 'Cawan',
+    book: 'Buku',
+    'cell phone': 'Telefon',
+    laptop: 'Laptop',
+    'tv': 'TV',
+    'potted plant': 'Tumbuhan',
+    'fire hydrant': 'Hidran',
+    bird: 'Burung',
+    cat: 'Kucing',
+    dog: 'Anjing',
+    horse: 'Kuda',
+    sheep: 'Kambing',
+    cow: 'Lembu',
+    elephant: 'Gajah',
+    bear: 'Beruang',
+    zebra: 'Zebra',
+    giraffe: 'Zirafah',
+    backpack: 'Beg',
+    umbrella: 'Payung',
+    handbag: 'Beg Tangan',
+    suitcase: 'Beg Pakaian',
+    frisbee: 'Frisbee',
+    skis: 'Ski',
+    snowboard: 'Papan Salji',
+    'sports ball': 'Bola',
+    kite: 'Layang-layang',
+    'baseball bat': 'Bet',
+    'baseball glove': 'Sarung Tangan',
+    skateboard: 'Papan Luncur',
+    surfboard: 'Papan Surf',
+    'tennis racket': 'Raket',
+    'wine glass': 'Gelas',
+    bowl: 'Mangkuk',
+    banana: 'Pisang',
+    apple: 'Epal',
+    sandwich: 'Sandwic',
+    orange: 'Oren',
+    broccoli: 'Brokoli',
+    carrot: 'Lobak',
+    'hot dog': 'Hot Dog',
+    pizza: 'Pizza',
+    donut: 'Donat',
+    cake: 'Kek',
+    bed: 'Katil',
+    toilet: 'Tandas',
+    'dining table': 'Meja',
+    oven: 'Oven',
+    toaster: 'Pembakar',
+    sink: 'Sink',
+    refrigerator: 'Peti Sejuk',
+    toothbrush: 'Berus Gigi',
+    mouse: 'Tetikus',
+    remote: 'Remote',
+    keyboard: 'Papan Kekunci',
+    microwave: 'Ketuhar Gelombang',
+    scissors: 'Gunting',
+    teddy: 'Teddy',
+    'hair drier': 'Pengering Rambut'
+  };
+
+  // Kelas utama diberi warna hijau/merah seperti rakaman ESP
+  const COLOR_MAP = {
+    person: '#ff2a2a',
+    motorcycle: '#00e676',
+    bicycle: '#00e676',
+    car: '#00e676',
+    truck: '#00e676',
+    bus: '#00e676'
+  };
+
+  let model = null;
+  let running = false;
+  let lastTime = performance.now();
+  let frames = 0;
+
+  function resizeCanvas() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = w;
+    canvas.height = h;
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  // Anggaran jarak dari tinggi bounding box dalam piksel
+  function estimateDistance(className, boxHeightPx) {
+    if (boxHeightPx <= 0) return null;
+    const realH = REAL_HEIGHT_M[className] || 1.2;
+    const h = canvas.height;
+    // fpx dalam unit tinggi kanvas relatif
+    const focal = h * 0.9;
+    return (realH * focal) / boxHeightPx;
+  }
+
+  function drawDetections(predictions) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Garis pusat seperti dalam screenshot
+    ctx.strokeStyle = 'rgba(0,255,0,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(canvas.width * 0.5, 0);
+    ctx.lineTo(canvas.width * 0.15, canvas.height);
+    ctx.moveTo(canvas.width * 0.5, 0);
+    ctx.lineTo(canvas.width * 0.85, canvas.height);
+    ctx.stroke();
+
+    for (const p of predictions) {
+      if (p.score < 0.30) continue;
+
+      const [x, y, w, h] = p.bbox;
+      const dist = estimateDistance(p.class, h);
+      const label = LABEL_MY[p.class] || p.class;
+      const pct = Math.round(p.score * 100);
+      const color = COLOR_MAP[p.class] || '#00e676';
+
+      // Bounding box
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, w, h);
+
+      // Label teks seperti "Orang 64% 71m"
+      const text = `${label} ${pct}% ${dist ? Math.round(dist) + 'm' : '--'}`;
+      ctx.font = 'bold 16px monospace';
+      const pad = 4;
+      const tw = ctx.measureText(text).width + pad * 2;
+      const th = 22;
+
+      // Latar teks hitam
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.fillRect(x, y - th, tw, th);
+
+      // Teks
+      ctx.fillStyle = color;
+      ctx.fillText(text, x + pad, y - 6);
+
+      // Garis dari label ke objek
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x + w / 2, y);
+      ctx.lineTo(x + w / 2, y - th);
+      ctx.stroke();
+    }
+  }
+
+  async function loop() {
+    if (!running) return;
+
+    if (video.readyState === 4 && model) {
+      // Kecilkan input untuk prestasi lebih baik
+      const predictions = await model.detect(video, 20, 0.30);
+      drawDetections(predictions);
+
+      frames++;
+      const now = performance.now();
+      if (now - lastTime >= 1000) {
+        fpsEl.textContent = 'FPS: ' + frames;
+        frames = 0;
+        lastTime = now;
+      }
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  async function startCamera() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      startBtn.classList.add('hidden');
+      statusEl.textContent = 'KAMERA AKTIF';
+    } catch (err) {
+      statusEl.textContent = 'KAMERA GAGAL: ' + err.message;
+    }
+  }
+
+  async function init() {
+    statusEl.textContent = 'MEMUATKAN MODEL...';
+    try {
+      await tf.setBackend('webgl');
+      await tf.ready();
+      model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+      statusEl.textContent = 'MODEL SIAP';
+
+      startBtn.addEventListener('click', async () => {
+        await startCamera();
+        running = true;
+        lastTime = performance.now();
+        loop();
+      });
+    } catch (err) {
+      statusEl.textContent = 'RALAT: ' + err.message;
+    }
+  }
+
+  // Mula secara automatik
+  init();
+})();
+</script>
 </body>
 </html>
